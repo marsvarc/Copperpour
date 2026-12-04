@@ -785,6 +785,18 @@ pub fn board_arc(
 /// `import_svg_logo` to place flattened SVG artwork as filled board graphics
 /// (stroke width 0) and by footprint placement for `fp_poly` outlines and
 /// non-cardinal-rotation rectangles, which keep their stroke width.
+///
+/// An outline whose last point repeats its first goes out open, so KiCad
+/// keeps that point, as it does when it loads the footprint from its file
+/// (#949). KiCad 10.0.8's `UnpackPolyLine` (`common/api/api_utils.cpp`)
+/// appends the nodes, then calls `SetClosed( closed )`, and on a closed chain
+/// `SHAPE_LINE_CHAIN::SetClosed` runs `mergeFirstLastPointIfNeeded`, which
+/// drops that point. KiCad's parity check (`shapeNeedsUpdate`) compares point
+/// counts, so a footprint sent closed is reported as `lib_footprint_mismatch`.
+/// The file parser (`parsePCB_SHAPE`) starts from `EDA_SHAPE::SetPolyPoints( {} )`,
+/// a closed outline from `SHAPE_POLY_SET::NewOutline`, and only appends, so the
+/// merge never runs there; a board saved after an open send holds the same
+/// points as KiCad's own save.
 pub fn board_polygon(
     layer: &str,
     width_mm: f64,
@@ -793,19 +805,24 @@ pub fn board_polygon(
 ) -> kiapi::board::types::BoardGraphicShape {
     let polygons = outlines
         .iter()
-        .map(|pts| kiapi::common::types::PolygonWithHoles {
-            outline: Some(kiapi::common::types::PolyLine {
-                nodes: pts
-                    .iter()
-                    .map(|&(x, y)| kiapi::common::types::PolyLineNode {
-                        geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(
-                            vec2(x, y),
-                        )),
-                    })
-                    .collect(),
-                closed: true,
-            }),
-            holes: vec![],
+        .map(|pts| {
+            let nodes: Vec<kiapi::common::types::PolyLineNode> = pts
+                .iter()
+                .map(|&(x, y)| kiapi::common::types::PolyLineNode {
+                    geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(vec2(
+                        x, y,
+                    ))),
+                })
+                .collect();
+            // Compared in nanometres, as KiCad compares the points it merges.
+            let repeats_first = nodes.len() > 1 && nodes.first() == nodes.last();
+            kiapi::common::types::PolygonWithHoles {
+                outline: Some(kiapi::common::types::PolyLine {
+                    nodes,
+                    closed: !repeats_first,
+                }),
+                holes: vec![],
+            }
         })
         .collect();
 
@@ -1491,6 +1508,44 @@ pub(crate) mod tests {
             }
             _ => panic!("expected Polygon geometry"),
         }
+    }
+
+    /// #949: an outline whose last point repeats its first goes out open
+    /// with every point, so KiCad keeps the point; any other stays closed.
+    /// Equal is judged in nanometres, as KiCad merges points.
+    #[test]
+    fn polygon_repeating_its_first_point_goes_out_open_with_every_point() {
+        let outline = |points: Vec<(f64, f64)>| match board_polygon("F.SilkS", 0.0, true, &[points])
+            .shape
+            .unwrap()
+            .geometry
+            .unwrap()
+        {
+            Geometry::Polygon(poly_set) => poly_set.polygons[0].outline.clone().unwrap(),
+            _ => panic!("expected Polygon geometry"),
+        };
+        let repeated = outline(vec![
+            (-3.18, 7.52),
+            (-3.18, 8.0),
+            (-3.66, 7.52),
+            (-3.18, 7.52),
+        ]);
+        assert!(!repeated.closed);
+        assert_eq!(repeated.nodes.len(), 4);
+        assert_eq!(repeated.nodes.first(), repeated.nodes.last());
+        let within_a_nanometre = outline(vec![
+            (-3.18, 7.52),
+            (-3.18, 8.0),
+            (-3.66, 7.52),
+            (-3.180_000_000_1, 7.52),
+        ]);
+        assert!(!within_a_nanometre.closed);
+        assert_eq!(within_a_nanometre.nodes.len(), 4);
+        let plain = outline(vec![(-3.18, 7.52), (-3.18, 8.0), (-3.66, 7.52)]);
+        assert!(plain.closed);
+        assert_eq!(plain.nodes.len(), 3);
+        let one_point = outline(vec![(1.0, 2.0)]);
+        assert!(one_point.closed);
     }
 
     #[test]
