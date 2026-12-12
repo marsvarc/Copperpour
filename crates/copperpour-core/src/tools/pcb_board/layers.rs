@@ -329,6 +329,26 @@ pub(super) async fn handle_add_layer(
     }
 
     let edit = if new_layers.iter().any(NewLayer::is_copper) {
+        // A copper layer the table names twice is refused rather than moved.
+        // Past the copper run KiCad enables a repeated entry by name once more
+        // (`parseLayers`), but `copper_run_edit` would move both entries into
+        // the run, where KiCad counts each, so the count checked here would not
+        // be the count written. A repeat already in the run is counted there
+        // too, and KiCad saves the layer once, into a file with one copper
+        // layer fewer than it loaded.
+        if let Some(name) = repeated_copper_name(&table) {
+            let reason = format!("the (layers) table names '{name}' twice");
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MalformedFile {
+                    path: board_path.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "{reason}; refusing to write. Remove the repeated entry from the board's \
+                     (layers) table, then add the layers again."
+                ),
+            ));
+        }
         let layer_type = args["layer_type"].as_str();
         if let Err(refusal) = check_copper_result(field, layer_type, &table, &new_layers) {
             return Ok(refusal);
@@ -495,6 +515,16 @@ fn copper_order(name: &str) -> i32 {
         "B.Cu" => i32::MAX,
         _ => kicad_id(name).unwrap_or(i32::MAX - 1),
     }
+}
+
+/// The first copper layer the table names more than once, if any.
+fn repeated_copper_name(table: &[copperpour_sexp::layers::Layer]) -> Option<&str> {
+    let mut seen = BTreeSet::new();
+    table
+        .iter()
+        .map(|layer| layer.name.as_str())
+        .filter(|name| is_copper_name(name))
+        .find(|name| !seen.insert(*name))
 }
 
 /// Refuse a call whose copper KiCad would not keep, before anything is written.

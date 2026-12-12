@@ -404,6 +404,65 @@ async fn a_table_with_a_stray_token_is_refused() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
+/// A copper layer the table names twice is refused when the call adds
+/// copper: in the copper run KiCad counts both entries, so the count written
+/// would not be the count checked. KiCad 10.0.8 loads a repeat past the run;
+/// a repeat in the run it saves once, into a file it cannot open again. A call
+/// that adds no copper is written as before.
+#[tokio::test]
+async fn a_table_naming_a_copper_layer_twice_is_refused() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.kicad_pcb");
+    for (what, table, arguments, repeated) in [
+        (
+            "an odd board, its inner layer twice",
+            &[F_CU, B_CU, EDGE, CRTYD, IN1_APPENDED, IN1_APPENDED][..],
+            json!({"layer_name": "In2.Cu"}),
+            "In1.Cu",
+        ),
+        (
+            "a four-layer board, In2.Cu again after the technical layers",
+            &[F_CU, IN1, IN2, B_CU, EDGE, CRTYD, IN2][..],
+            json!({"layer_names": ["In3.Cu", "In4.Cu"]}),
+            "In2.Cu",
+        ),
+        (
+            "In1.Cu twice in the copper run, which KiCad counts as four",
+            &[F_CU, IN1, IN1, B_CU, EDGE, CRTYD][..],
+            json!({"layer_name": "In2.Cu"}),
+            "In1.Cu",
+        ),
+    ] {
+        let before = board(table, "\n", "\t");
+        std::fs::write(&path, &before).unwrap();
+        let mut arguments = arguments;
+        arguments["board"] = json!(path);
+        let (is_error, body) = add_layer(&handler, arguments).await;
+        assert!(is_error, "{what}: {body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{what}: {body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("the (layers) table names '{repeated}' twice")),
+            "{what}: {body}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "{what}");
+
+        let (is_error, body) =
+            add_layer(&handler, json!({"board": path, "layer_name": "User.1"})).await;
+        assert!(!is_error, "{what}: {body}");
+        let mut written = table.to_vec();
+        written.push("(39 \"User.1\" user)");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            board(&written, "\n", "\t"),
+            "{what}"
+        );
+    }
+}
+
 /// `layer_names` answers with every layer it wrote; `layer_name` keeps its
 /// answer.
 #[tokio::test]

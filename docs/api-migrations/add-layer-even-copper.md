@@ -24,4 +24,7 @@ New copper is written into the leading copper run before `B.Cu`, where KiCad wri
 before, it went after the last layer of the table. On a board an earlier `add_layer`
 left with three copper layers, adding the missing layer repairs it, and its appended inner
 layer moves into the run. A call that adds no copper is checked and written as before,
-after the last entry, whatever copper the board has.
+after the last entry, whatever copper the board has. A call that adds copper to a board
+whose table names a copper layer twice is refused as `malformed_file`, and nothing is
+written: in the copper run KiCad counts both entries. KiCad loads a repeat past the run,
+but saves a repeat in the run once, into a file it cannot open again.
